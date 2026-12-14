@@ -64,29 +64,39 @@ Your security is the top priority. The application enforces a **Zero-Trust Clien
 
 ### Installation & Launch
 
-1. Clone or navigate to the project directory:
+1. Clone the repository from a directory such as `Documents`, `Projects`, or `Repos`:
+
    ```bash
-   cd C:\Users\vivek\.gemini\antigravity-ide\scratch\github-repo-privacy-tool
+   git clone https://github.com/VP171097/github-repo-privacy-tool.git
+   cd github-repo-privacy-tool
    ```
 
-2. Install dependencies:
-   ```cmd
-   cmd /c npm install
+   If you already cloned the repository, open a terminal inside the project folder and skip the `git clone` and `cd` commands. Do not run `cd github-repo-privacy-tool` when you are already inside that folder.
+
+2. Install the project dependencies from the project folder:
+
+   ```bash
+   npm ci
    ```
 
-3. Launch local development server:
-   ```cmd
-   cmd /c npm run dev
+   If `npm ci` reports that the lock file is missing or out of date, use `npm install` instead.
+
+3. Start the development server:
+
+   ```bash
+   npm run dev
    ```
 
-4. Build production bundle:
-   ```cmd
-   cmd /c npm run build
+   Open the local address printed in the terminal (usually `http://localhost:5173`). Keep the terminal open while using the application.
+
+4. Create and preview a production build:
+
+   ```bash
+   npm run build
+   npm run preview
    ```
 
-> [!TIP]
-> **Windows PowerShell Execution Policy Note**: If you see `npm.ps1 cannot be loaded because running scripts is disabled`, either use Command Prompt (`cmd.exe`) or run:
-> `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` in your PowerShell terminal.
+   The production preview is also served at a local address printed in the terminal.
 
 ---
 
