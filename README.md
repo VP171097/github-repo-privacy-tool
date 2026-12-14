@@ -1,125 +1,116 @@
 # 🛡️ GitHub Developer Power Suite & Repository Privacy Manager
 
-A modern, local, privacy-first web application designed for GitHub developers and data engineers to manage repository visibility, enforce branch protection rules, inject CI/CD workflows, manage access control, and automate bulk repository maintenance.
+A modern, local, privacy-first web application for GitHub developers and data engineers to manage repository visibility, enforce branch protection, inject CI/CD workflows, manage access, edit pull request descriptions and automate bulk repository maintenance — with a **preview before every change**, a **results report**, and an **undo history**.
 
-Created by **Vivek Pandey** (Senior Associate Consultant at Infosys Limited).
+Created by **Vivek Pandey**.
+
+![Dashboard (demo data)](docs/screenshot-demo.jpg)
 
 ---
 
 ## 🌟 Key Features
 
-### 1. 🛡️ Visibility & Archival Manager
-- **Bulk Visibility Toggle**: Convert repositories from Public to Private or Private to Public in seconds.
-- **Bulk Archival**: Archive inactive or read-only repositories, or unarchive restored projects.
-- **Bulk Repository Deletion**: Safely delete test or disposable repositories with two-step validation.
+Every option in the app has an **ⓘ** button. Click it to see how to use that option.
 
-### 2. 🔒 Branch Protection Rules Engine
-- **Enforce PR Approvals**: Require code review approvals before merging into default branches (`main` / `master`).
-- **Block Force-Pushes & Deletions**: Enforce repository stability across your developer team.
+### Tools
 
-### 3. 🤖 GitHub Actions Workflow Injector
-- Pre-packaged templates:
-  - ⚡ **Node.js / React CI Build** (`.github/workflows/ci.yml`)
-  - 🤖 **Dependabot Security Config** (`.github/dependabot.yml`)
-  - 🧹 **Auto Stale Issue & PR Closer** (`.github/workflows/stale.yml`)
-- **Custom YAML Injector**: Commit custom GitHub Actions scripts directly to default branches.
+| Tab                          | What it does                                                                                                                                                                                                                     |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 🛡️ Visibility & Archival     | Bulk public/private, archive/unarchive, delete (you must type every repository name to delete)                                                                                                                                   |
+| 🔐 Security & Branches       | Dependabot alerts and security updates, secret scanning, push protection, auto-delete merged branches, rename default branch (e.g. `master` → `main`)                                                                            |
+| 🌿 Branch Protection         | Required approvals, up-to-date branches, admins included, block force pushes and deletions                                                                                                                                       |
+| 🤖 Actions Workflow Injector | CI build, Dependabot config, stale-issue closer, or your own YAML                                                                                                                                                                |
+| ⚙️ Feature Toggles           | Issues, Wiki, Projects, Discussions                                                                                                                                                                                              |
+| 🏷️ Topics & Tags             | Add, remove or replace topics (validated)                                                                                                                                                                                        |
+| 👥 Collaborators             | Invite with a role or remove a user across many repos                                                                                                                                                                            |
+| 📜 License & Files           | LICENSE (MIT), `.gitignore`, `SECURITY.md`, `CONTRIBUTING.md`, `CODEOWNERS`, PR template, issue templates. `{{OWNER}}`, `{{REPO}}`, `{{YEAR}}` are filled in per repo; existing files are skipped unless you choose to overwrite |
+| 🔀 PR Descriptions           | Find & replace (text or regex) in the descriptions of open, closed **and merged** pull requests, with a red/green preview and a backup download                                                                                  |
+| 📋 Audit                     | Finds repos with no license, no description, no topics, stale activity, unprotected default branch (deep audit) or no CI (deep audit); one click selects them                                                                    |
 
-### 4. ⚙️ Feature Toggles Suite
-- Bulk enable or disable **Issues**, **Wiki**, **GitHub Projects**, and **Discussions**.
+### Safety
 
-### 5. 🏷️ Topics & Repository Tags
-- Bulk add, remove, or replace repository topics (e.g. `react`, `data-engineering`, `pyspark`, `azure`).
+- **Preview before every change** – each repository and what will change; repos already in the wanted state are marked _skip_.
+- **Typed confirmation** – type `CONFIRM`; for deletions, type the full name of every repository.
+- **Results report** – per-repository success / failed / skipped, plain-language hints for failures, **Retry failed**, CSV and JSON export, and a **Stop** button.
+- **Undo history** – previous visibility, archive state, features, topics, branch protection, files, collaborator roles, security settings, branch names and PR descriptions are recorded so a whole batch can be reverted (repository deletion cannot be undone). History lives in `sessionStorage` and disappears when the tab closes.
+- **Rate-limit handling** – reads GitHub's `X-RateLimit-*` headers, shows your remaining quota, spaces out write requests, waits for the reset when the quota is nearly used, and backs off on 403/429 (`Retry-After`, secondary limits).
+- **Token check** – each tab tells you which scopes it needs and which are missing (classic tokens) or which permissions to grant (fine-grained tokens).
 
-### 6. 👥 Collaborator & Access Control
-- Bulk invite team members with specific roles (`Read`, `Write`, `Admin`).
-- Bulk revoke collaborator permissions for departed team members.
+### Selecting repositories
 
-### 7. 📜 Standard Files & License Generator
-- Bulk commit standard repository files such as `LICENSE` (MIT) and `.gitignore` across repositories missing them.
-
----
-
-## 🔒 Security & Token Protection Architecture
-
-Your security is the top priority. The application enforces a **Zero-Trust Client-Only Model**:
-
-1. **100% Client-Side Direct REST Integration**:
-   - Requests are sent directly from your browser to `https://api.github.com`.
-   - **No Backend / No Proxy**: There is zero middleman server or third-party backend.
-
-2. **In-Memory Token Lifetime**:
-   - Your Personal Access Token (PAT) is used strictly for HTTPS headers (`Authorization: Bearer <PAT>`).
-   - Token data is never logged, transmitted, or shared.
-
-3. **Open & Auditable Code**:
-   - All source code runs transparently in your local environment.
+Search plus filters for visibility, state, language, owner/organization, topic and last push; **saved groups** (stored on this device only) let you reselect the same set later.
 
 ---
 
-## 🚀 Step-by-Step Setup & Usage Guide
+## 🔒 Security & Token Protection
+
+1. **100% client-side** – requests go straight from your browser to `https://api.github.com`. No backend, no proxy, no analytics.
+2. **Token stays with you** – the Personal Access Token is kept in memory and used only as an `Authorization` header. It is saved to this browser's local storage **only if you tick "Remember on this device"**, and removed on Disconnect.
+3. **Content-Security-Policy** – the production build restricts network access to `api.github.com` and loads scripts only from its own origin.
+4. **Open & auditable** – the source is in this repository.
+
+---
+
+## 🚀 Setup & Usage
 
 ### Prerequisites
-- Node.js (v18.x or higher)
-- npm or yarn
 
-### Installation & Launch
+- Node.js 18 or higher
+- npm
 
-1. Clone the repository from a directory such as `Documents`, `Projects`, or `Repos`:
+### Install & run
 
-   ```bash
-   git clone https://github.com/VP171097/github-repo-privacy-tool.git
-   cd github-repo-privacy-tool
-   ```
+```bash
+git clone https://github.com/VP171097/github-repo-privacy-tool.git
+cd github-repo-privacy-tool
+npm ci
+npm run dev
+```
 
-   If you already cloned the repository, open a terminal inside the project folder and skip the `git clone` and `cd` commands. Do not run `cd github-repo-privacy-tool` when you are already inside that folder.
+Open the address printed in the terminal (usually `http://localhost:3000`).
 
-2. Install the project dependencies from the project folder:
+### Try it without a token (demo mode)
 
-   ```bash
-   npm ci
-   ```
+Add `?demo` to the address, for example `http://localhost:3000/?demo`. The whole UI then runs against a small in-memory fake of the GitHub API: no token, no network, nothing real is touched. Good for exploring every feature safely.
 
-   If `npm ci` reports that the lock file is missing or out of date, use `npm install` instead.
+### Scripts
 
-3. Start the development server:
+| Command                             | Purpose                                                                        |
+| ----------------------------------- | ------------------------------------------------------------------------------ |
+| `npm run dev`                       | Development server                                                             |
+| `npm run build` / `npm run preview` | Production build and local preview                                             |
+| `npm run lint`                      | ESLint (React, hooks, accessibility rules)                                     |
+| `npm test`                          | Vitest unit and integration tests (API layer runs against the fake GitHub API) |
+| `npm run format`                    | Prettier                                                                       |
+| `npm run check`                     | Lint, test and build together                                                  |
 
-   ```bash
-   npm run dev
-   ```
-
-   Open the local address printed in the terminal (usually `http://localhost:5173`). Keep the terminal open while using the application.
-
-4. Create and preview a production build:
-
-   ```bash
-   npm run build
-   npm run preview
-   ```
-
-   The production preview is also served at a local address printed in the terminal.
+CI (`.github/workflows/ci.yml`) runs lint, tests and build on every push and pull request. `.github/workflows/deploy-pages.yml` can publish the build to GitHub Pages (enable it under **Settings → Pages → Source: GitHub Actions**).
 
 ---
 
-## 🔑 Generating a GitHub Personal Access Token (PAT)
+## 🔑 Generating a GitHub Personal Access Token
 
 1. Go to [GitHub Token Settings](https://github.com/settings/tokens).
-2. Click **Generate new token (classic)** or **Fine-grained token**.
-3. Select the required scope:
-   - `repo` (Full control of private and public repositories)
-   - `workflow` (For injecting GitHub Actions YAML workflows)
-4. Copy the token and paste it into the application's login card.
+2. **Classic token** – scopes: `repo`, `workflow` (workflow files), `delete_repo` (only if you want to delete repositories).
+3. **Fine-grained token** – repository permissions: Administration, Contents, Workflows and Pull requests (read & write), plus Metadata (read).
+4. For organizations that use SAML SSO, click **Configure SSO → Authorize** on the token.
+5. Paste the token into the login card.
 
 ---
 
 ## 👨‍💻 About the Developer
 
 **Vivek Pandey**  
-*Senior Associate Consultant at Infosys Limited*  
+_Data & Cloud Engineer_  
 📍 Noida, Uttar Pradesh, India  
-✉️ [vivekpandey.iimt@gmail.com](mailto:vivekpandey.iimt@gmail.com)  
+✉️ [vivekpandey.iimt@gmail.com](mailto:vivekpandey.iimt@gmail.com)
 
 ### Expertise & Stack
+
 - **Data Engineering & Cloud**: Azure Databricks, PySpark, Databricks Lakehouse, Unity Catalog, Kafka, AWS S3, Azure Data Lake, Azure Key Vault, Azure SQL.
 - **Languages**: Python, SQL, JavaScript/React.
-- **Experience**: Senior Associate Consultant at Infosys Limited (2025–Present), Systems Engineer at Tata Consultancy Services (2020–2025), Hardware Design Engineer at Satyam Software Solutions.
 - **Education**: B.Tech in Electronics & Communication Engineering (IIMT College of Engineering).
+
+---
+
+Licensed under the [MIT License](LICENSE).

@@ -1,54 +1,82 @@
 /**
- * Service for interacting directly with GitHub REST API v3
- * Advanced Developer Power Suite Operations
+ * Service for talking directly to the GitHub REST API from the browser.
+ * Every call goes through ghFetch (rate-limit aware, see http.js).
  */
+import { GITHUB_API_BASE, GitHubError, ghFetch } from './http.js';
 
-const GITHUB_API_BASE = 'https://api.github.com';
+export { GitHubError, getRateLimit, subscribeRateLimit } from './http.js';
 
-/**
- * Standard fetch headers with token authentication
- */
-function getHeaders(token) {
+function getHeaders(token, extra = {}) {
   return {
-    'Accept': 'application/vnd.github.v3+json',
-    'Authorization': `token ${token.trim()}`,
-    'X-GitHub-Api-Version': '2022-11-28'
+    Accept: 'application/vnd.github+json',
+    Authorization: `Bearer ${token.trim()}`,
+    'X-GitHub-Api-Version': '2022-11-28',
+    ...extra
   };
 }
 
-/**
- * UTF-8 Base64 Encoder helper for file uploads
- */
-function utf8ToBase64(str) {
-  return window.btoa(unescape(encodeURIComponent(str)));
+/** Encode each segment of a path (keeps the slashes). */
+const encPath = (path) => path.split('/').map(encodeURIComponent).join('/');
+
+export function utf8ToBase64(str) {
+  const bytes = new TextEncoder().encode(str);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return globalThis.btoa(binary);
+}
+
+export function base64ToUtf8(b64) {
+  const binary = globalThis.atob(b64.replace(/\s/g, ''));
+  const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+  return new TextDecoder().decode(bytes);
 }
 
 /**
- * Validate token and retrieve user profile info
+ * Low level request helper. Throws GitHubError on failure unless the status is
+ * listed in `allow` (then the caller inspects `status`).
+ */
+async function api(token, path, { method = 'GET', body, allow = [], error, headers } = {}) {
+  const res = await ghFetch(`${GITHUB_API_BASE}${path}`, {
+    method,
+    headers: getHeaders(token, {
+      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      ...headers
+    }),
+    body: body !== undefined ? JSON.stringify(body) : undefined
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok && !allow.includes(res.status)) {
+    throw new GitHubError(data.message || error || `GitHub API error (${res.status})`, res.status, data);
+  }
+  return { status: res.status, data, headers: res.headers };
+}
+
+/**
+ * Validate token and retrieve user profile info + classic-token scopes.
  */
 export async function validateToken(token) {
   if (!token || !token.trim()) {
     throw new Error('Please enter a valid GitHub Personal Access Token.');
   }
 
-  const response = await fetch(`${GITHUB_API_BASE}/user`, {
-    headers: getHeaders(token)
-  });
+  const res = await ghFetch(`${GITHUB_API_BASE}/user`, { headers: getHeaders(token) });
+  const scopesHeader = res.headers.get('x-oauth-scopes');
+  const scopes = (scopesHeader || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
 
-  const scopesHeader = response.headers.get('x-oauth-scopes') || '';
-  const scopes = scopesHeader.split(',').map(s => s.trim()).filter(Boolean);
-
-  if (response.status === 401) {
+  if (res.status === 401) {
     throw new Error('Invalid token. Authentication failed (401 Unauthorized).');
   }
-
-  if (!response.ok) {
-    const errData = await response.json().catch(() => ({}));
-    throw new Error(errData.message || `GitHub API error (${response.status})`);
+  if (!res.ok) {
+    const errData = await res.json().catch(() => ({}));
+    throw new Error(errData.message || `GitHub API error (${res.status})`);
   }
 
-  const userData = await response.json();
-
+  const userData = await res.json();
   return {
     user: {
       login: userData.login,
@@ -59,7 +87,41 @@ export async function validateToken(token) {
       totalPrivateRepos: userData.total_private_repos || 0,
       bio: userData.bio
     },
-    scopes
+    scopes,
+    // Fine-grained tokens do not send the x-oauth-scopes header at all.
+    tokenType: scopesHeader === null ? 'fine-grained' : 'classic'
+  };
+}
+
+function mapRepo(repo) {
+  return {
+    id: repo.id,
+    name: repo.name,
+    fullName: repo.full_name,
+    owner: repo.owner.login,
+    ownerAvatar: repo.owner.avatar_url,
+    ownerType: repo.owner.type,
+    isPrivate: repo.private,
+    isFork: repo.fork,
+    stars: repo.stargazers_count,
+    forks: repo.forks_count,
+    language: repo.language,
+    updatedAt: repo.updated_at,
+    pushedAt: repo.pushed_at,
+    htmlUrl: repo.html_url,
+    description: repo.description,
+    defaultBranch: repo.default_branch || 'main',
+    archived: repo.archived,
+    size: repo.size,
+    hasIssues: repo.has_issues,
+    hasProjects: repo.has_projects,
+    hasWiki: repo.has_wiki,
+    hasDiscussions: repo.has_discussions,
+    topics: repo.topics || [],
+    homepage: repo.homepage,
+    license: repo.license ? repo.license.spdx_id || repo.license.name : null,
+    openIssues: repo.open_issues_count,
+    permissions: repo.permissions || null
   };
 }
 
@@ -67,152 +129,80 @@ export async function validateToken(token) {
  * Fetch all repositories accessible by the user with pagination
  */
 export async function fetchAllRepositories(token, onProgress = null) {
-  let allRepos = [];
-  let page = 1;
+  const all = [];
   const perPage = 100;
-  let hasMore = true;
-
-  while (hasMore) {
-    if (onProgress) {
-      onProgress(`Fetching repositories page ${page}...`);
-    }
-
-    const url = `${GITHUB_API_BASE}/user/repos?per_page=${perPage}&page=${page}&affiliation=owner,collaborator,organization_member&sort=updated`;
-    const response = await fetch(url, {
-      headers: getHeaders(token)
-    });
-
-    if (!response.ok) {
-      const errData = await response.json().catch(() => ({}));
-      throw new Error(errData.message || `Failed to fetch repositories on page ${page}`);
-    }
-
-    const repos = await response.json();
-    if (!Array.isArray(repos) || repos.length === 0) {
-      hasMore = false;
-    } else {
-      const mapped = repos.map(repo => ({
-        id: repo.id,
-        name: repo.name,
-        fullName: repo.full_name,
-        owner: repo.owner.login,
-        ownerAvatar: repo.owner.avatar_url,
-        ownerType: repo.owner.type,
-        isPrivate: repo.private,
-        isFork: repo.fork,
-        stars: repo.stargazers_count,
-        forks: repo.forks_count,
-        language: repo.language,
-        updatedAt: repo.updated_at,
-        htmlUrl: repo.html_url,
-        description: repo.description,
-        defaultBranch: repo.default_branch || 'main',
-        archived: repo.archived,
-        size: repo.size,
-        hasIssues: repo.has_issues,
-        hasProjects: repo.has_projects,
-        hasWiki: repo.has_wiki,
-        hasDiscussions: repo.has_discussions,
-        topics: repo.topics || [],
-        homepage: repo.homepage
-      }));
-
-      allRepos = [...allRepos, ...mapped];
-      if (repos.length < perPage) {
-        hasMore = false;
-      } else {
-        page++;
-      }
-    }
+  for (let page = 1; ; page++) {
+    if (onProgress) onProgress(`Fetching repositories page ${page}...`);
+    const { data: repos } = await api(
+      token,
+      `/user/repos?per_page=${perPage}&page=${page}&affiliation=owner,collaborator,organization_member&sort=updated`,
+      { error: `Failed to fetch repositories on page ${page}` }
+    );
+    if (!Array.isArray(repos) || repos.length === 0) break;
+    all.push(...repos.map(mapRepo));
+    if (repos.length < perPage) break;
   }
+  return all;
+}
 
-  return allRepos;
+/** Full details of one repo (used to capture "before" state for the undo log). */
+export async function getRepo(token, owner, repoName) {
+  const { data } = await api(token, `/repos/${owner}/${repoName}`, {
+    error: `Failed to read ${owner}/${repoName}`
+  });
+  return data;
+}
+
+async function patchRepo(token, owner, repoName, body, error) {
+  const { data } = await api(token, `/repos/${owner}/${repoName}`, { method: 'PATCH', body, error });
+  return data;
 }
 
 /**
  * 1. VISIBILITY & LIFECYCLE
  */
-
-// Update repo visibility (Public / Private)
-export async function updateRepoVisibility(token, owner, repoName, makePrivate = true) {
-  const url = `${GITHUB_API_BASE}/repos/${owner}/${repoName}`;
-  const response = await fetch(url, {
-    method: 'PATCH',
-    headers: { ...getHeaders(token), 'Content-Type': 'application/json' },
-    body: JSON.stringify({ private: makePrivate })
-  });
-
-  const resData = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(resData.message || `Failed to update visibility for ${owner}/${repoName}`);
-  }
-  return resData;
+export function updateRepoVisibility(token, owner, repoName, makePrivate = true) {
+  return patchRepo(token, owner, repoName, { private: makePrivate }, `Failed to update visibility for ${owner}/${repoName}`);
 }
 
-// Archive or Unarchive repository
-export async function updateRepoArchivedState(token, owner, repoName, archive = true) {
-  const url = `${GITHUB_API_BASE}/repos/${owner}/${repoName}`;
-  const response = await fetch(url, {
-    method: 'PATCH',
-    headers: { ...getHeaders(token), 'Content-Type': 'application/json' },
-    body: JSON.stringify({ archived: archive })
-  });
-
-  const resData = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(resData.message || `Failed to ${archive ? 'archive' : 'unarchive'} ${owner}/${repoName}`);
-  }
-  return resData;
+export function updateRepoArchivedState(token, owner, repoName, archive = true) {
+  return patchRepo(token, owner, repoName, { archived: archive }, `Failed to ${archive ? 'archive' : 'unarchive'} ${owner}/${repoName}`);
 }
 
-// Delete repository
 export async function deleteRepository(token, owner, repoName) {
-  const url = `${GITHUB_API_BASE}/repos/${owner}/${repoName}`;
-  const response = await fetch(url, {
-    method: 'DELETE',
-    headers: getHeaders(token)
-  });
-
-  if (!response.ok && response.status !== 204) {
-    const resData = await response.json().catch(() => ({}));
-    throw new Error(resData.message || `Failed to delete ${owner}/${repoName}`);
-  }
+  await api(token, `/repos/${owner}/${repoName}`, { method: 'DELETE', error: `Failed to delete ${owner}/${repoName}` });
   return true;
 }
 
 /**
  * 2. FEATURE TOGGLES (Issues, Wiki, Projects, Discussions)
  */
-export async function updateRepoFeatures(token, owner, repoName, featureSettings) {
-  const url = `${GITHUB_API_BASE}/repos/${owner}/${repoName}`;
-  const response = await fetch(url, {
-    method: 'PATCH',
-    headers: { ...getHeaders(token), 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+export function updateRepoFeatures(token, owner, repoName, featureSettings) {
+  return patchRepo(
+    token,
+    owner,
+    repoName,
+    {
       has_issues: featureSettings.hasIssues,
       has_wiki: featureSettings.hasWiki,
       has_projects: featureSettings.hasProjects,
       has_discussions: featureSettings.hasDiscussions
-    })
-  });
+    },
+    `Failed to update features for ${owner}/${repoName}`
+  );
+}
 
-  const resData = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(resData.message || `Failed to update features for ${owner}/${repoName}`);
-  }
-  return resData;
+/** Auto-delete head branches after a PR is merged. */
+export function setDeleteBranchOnMerge(token, owner, repoName, enable) {
+  return patchRepo(token, owner, repoName, { delete_branch_on_merge: enable }, `Failed to update branch cleanup on ${owner}/${repoName}`);
 }
 
 /**
  * 3. BRANCH PROTECTION RULES
  */
 export async function setBranchProtection(token, owner, repoName, branch = 'main', settings = {}) {
-  const url = `${GITHUB_API_BASE}/repos/${owner}/${repoName}/branches/${branch}/protection`;
-
   const payload = {
-    required_status_checks: settings.requireStatusChecks
-      ? { strict: true, contexts: [] }
-      : null,
+    required_status_checks: settings.requireStatusChecks ? { strict: true, contexts: [] } : null,
     enforce_admins: settings.enforceAdmins || false,
     required_pull_request_reviews: settings.requirePR
       ? {
@@ -225,127 +215,282 @@ export async function setBranchProtection(token, owner, repoName, branch = 'main
     allow_force_pushes: !settings.blockForcePushes,
     allow_deletions: !settings.blockDeletions
   };
-
-  const response = await fetch(url, {
+  const { data } = await api(token, `/repos/${owner}/${repoName}/branches/${encPath(branch)}/protection`, {
     method: 'PUT',
-    headers: { ...getHeaders(token), 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
+    body: payload,
+    error: `Failed branch protection on ${owner}/${repoName} (${branch})`
   });
+  return data;
+}
 
-  const resData = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(resData.message || `Failed branch protection on ${owner}/${repoName} (${branch})`);
+/** Current protection of a branch, or null when it has none. */
+export async function getBranchProtection(token, owner, repoName, branch) {
+  const { status, data } = await api(token, `/repos/${owner}/${repoName}/branches/${encPath(branch)}/protection`, {
+    allow: [404],
+    error: `Failed to read branch protection on ${owner}/${repoName}`
+  });
+  if (status === 404) {
+    if (/not protected/i.test(data.message || '')) return null;
+    // 404 can also mean "no access"; only treat the explicit message as "unprotected".
+    throw new GitHubError(data.message || 'Branch protection not accessible', 404, data);
   }
-  return resData;
+  return data;
+}
+
+export async function deleteBranchProtection(token, owner, repoName, branch) {
+  await api(token, `/repos/${owner}/${repoName}/branches/${encPath(branch)}/protection`, {
+    method: 'DELETE',
+    allow: [404],
+    error: `Failed to remove branch protection on ${owner}/${repoName}`
+  });
+  return true;
+}
+
+/** Convert a GET protection response into the shape PUT expects. */
+export function protectionToPayload(p) {
+  const flag = (v) => !!(v && (typeof v === 'object' ? v.enabled : v));
+  const reviews = p.required_pull_request_reviews;
+  const restrictions = p.restrictions;
+  return {
+    required_status_checks: p.required_status_checks
+      ? {
+          strict: !!p.required_status_checks.strict,
+          contexts: p.required_status_checks.contexts || []
+        }
+      : null,
+    enforce_admins: flag(p.enforce_admins),
+    required_pull_request_reviews: reviews
+      ? {
+          dismiss_stale_reviews: !!reviews.dismiss_stale_reviews,
+          require_code_owner_reviews: !!reviews.require_code_owner_reviews,
+          required_approving_review_count: reviews.required_approving_review_count || 1,
+          require_last_push_approval: !!reviews.require_last_push_approval
+        }
+      : null,
+    restrictions: restrictions
+      ? {
+          users: (restrictions.users || []).map((u) => u.login),
+          teams: (restrictions.teams || []).map((t) => t.slug),
+          apps: (restrictions.apps || []).map((a) => a.slug)
+        }
+      : null,
+    required_linear_history: flag(p.required_linear_history),
+    allow_force_pushes: flag(p.allow_force_pushes),
+    allow_deletions: flag(p.allow_deletions),
+    block_creations: flag(p.block_creations),
+    required_conversation_resolution: flag(p.required_conversation_resolution)
+  };
+}
+
+export async function restoreBranchProtection(token, owner, repoName, branch, snapshot) {
+  const { data } = await api(token, `/repos/${owner}/${repoName}/branches/${encPath(branch)}/protection`, {
+    method: 'PUT',
+    body: protectionToPayload(snapshot),
+    error: `Failed to restore branch protection on ${owner}/${repoName}`
+  });
+  return data;
+}
+
+export async function renameBranch(token, owner, repoName, branch, newName) {
+  const { data } = await api(token, `/repos/${owner}/${repoName}/branches/${encPath(branch)}/rename`, {
+    method: 'POST',
+    body: { new_name: newName },
+    error: `Failed to rename ${branch} on ${owner}/${repoName}`
+  });
+  return data;
 }
 
 /**
- * 4. WORKFLOW & FILE INJECTOR (Inject .yml or commit standard files)
+ * 4. FILE & WORKFLOW INJECTOR
  */
-export async function commitFileToRepo(token, owner, repoName, filePath, fileContent, commitMessage, defaultBranch = 'main') {
-  const getFileUrl = `${GITHUB_API_BASE}/repos/${owner}/${repoName}/contents/${filePath}`;
-  
-  // Check if file already exists to get SHA
-  let existingSha = null;
-  const getRes = await fetch(getFileUrl, {
-    headers: getHeaders(token)
+
+/** Read a file from the repo; null when it does not exist. */
+export async function getFile(token, owner, repoName, filePath, ref) {
+  const query = ref ? `?ref=${encodeURIComponent(ref)}` : '';
+  const { status, data } = await api(token, `/repos/${owner}/${repoName}/contents/${encPath(filePath)}${query}`, {
+    allow: [404]
   });
-  
-  if (getRes.ok) {
-    const fileInfo = await getRes.json();
-    existingSha = fileInfo.sha;
+  if (status === 404 || Array.isArray(data) || !data.sha) return null;
+  return { sha: data.sha, content: data.content ? base64ToUtf8(data.content) : '' };
+}
+
+/**
+ * Create or update a file. Returns details about the previous state so it can be undone.
+ * With overwrite=false an existing file is left alone and { skipped: true } is returned.
+ */
+export async function commitFileToRepo(
+  token,
+  owner,
+  repoName,
+  filePath,
+  fileContent,
+  commitMessage,
+  defaultBranch = 'main',
+  { overwrite = true } = {}
+) {
+  const existing = await getFile(token, owner, repoName, filePath, defaultBranch);
+  if (existing && !overwrite) {
+    return { skipped: true, reason: 'File already exists' };
   }
 
   const payload = {
-    message: commitMessage || `Add/Update ${filePath} via GitHub Manager`,
+    message: commitMessage || `Add/Update ${filePath} via GitHub Power Suite`,
     content: utf8ToBase64(fileContent),
     branch: defaultBranch
   };
+  if (existing) payload.sha = existing.sha;
 
-  if (existingSha) {
-    payload.sha = existingSha;
-  }
-
-  const putResponse = await fetch(getFileUrl, {
+  const { data } = await api(token, `/repos/${owner}/${repoName}/contents/${encPath(filePath)}`, {
     method: 'PUT',
-    headers: { ...getHeaders(token), 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
+    body: payload,
+    error: `Failed to commit ${filePath} to ${owner}/${repoName}`
   });
+  return {
+    skipped: false,
+    existed: !!existing,
+    previousContent: existing ? existing.content : null,
+    newSha: data.content ? data.content.sha : null,
+    branch: defaultBranch,
+    path: filePath
+  };
+}
 
-  const putData = await putResponse.json().catch(() => ({}));
-  if (!putResponse.ok) {
-    throw new Error(putData.message || `Failed to commit ${filePath} to ${owner}/${repoName}`);
-  }
-  return putData;
+export async function deleteFile(token, owner, repoName, filePath, sha, message, branch) {
+  await api(token, `/repos/${owner}/${repoName}/contents/${encPath(filePath)}`, {
+    method: 'DELETE',
+    body: { message: message || `Remove ${filePath} via GitHub Power Suite`, sha, branch },
+    error: `Failed to delete ${filePath} on ${owner}/${repoName}`
+  });
+  return true;
+}
+
+/** Names of the workflow files in .github/workflows ([] when the folder is missing). */
+export async function listWorkflowFiles(token, owner, repoName) {
+  const { status, data } = await api(token, `/repos/${owner}/${repoName}/contents/.github/workflows`, { allow: [404] });
+  if (status === 404 || !Array.isArray(data)) return [];
+  return data.filter((f) => /\.ya?ml$/i.test(f.name)).map((f) => f.name);
 }
 
 /**
  * 5. TOPICS / TAGS MANAGEMENT
  */
 export async function updateRepoTopics(token, owner, repoName, topicsArray) {
-  const url = `${GITHUB_API_BASE}/repos/${owner}/${repoName}/topics`;
-  const response = await fetch(url, {
+  const { data } = await api(token, `/repos/${owner}/${repoName}/topics`, {
     method: 'PUT',
-    headers: {
-      ...getHeaders(token),
-      'Accept': 'application/vnd.github.mercy-preview+json',
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify({ names: topicsArray })
+    body: { names: topicsArray },
+    error: `Failed to update topics for ${owner}/${repoName}`
   });
-
-  const resData = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(resData.message || `Failed to update topics for ${owner}/${repoName}`);
-  }
-  return resData;
+  return data;
 }
 
 /**
  * 6. COLLABORATORS & ACCESS CONTROL
  */
 export async function addCollaborator(token, owner, repoName, username, permission = 'push') {
-  const url = `${GITHUB_API_BASE}/repos/${owner}/${repoName}/collaborators/${username}`;
-  const response = await fetch(url, {
+  await api(token, `/repos/${owner}/${repoName}/collaborators/${encodeURIComponent(username)}`, {
     method: 'PUT',
-    headers: { ...getHeaders(token), 'Content-Type': 'application/json' },
-    body: JSON.stringify({ permission }) // 'pull', 'push', 'admin', 'maintain', 'triage'
+    body: { permission }, // 'pull', 'push', 'admin', 'maintain', 'triage'
+    error: `Failed to invite @${username} to ${owner}/${repoName}`
   });
-
-  const resData = await response.json().catch(() => ({}));
-  if (!response.ok && response.status !== 201 && response.status !== 204) {
-    throw new Error(resData.message || `Failed to invite @${username} to ${owner}/${repoName}`);
-  }
   return true;
 }
 
 export async function removeCollaborator(token, owner, repoName, username) {
-  const url = `${GITHUB_API_BASE}/repos/${owner}/${repoName}/collaborators/${username}`;
-  const response = await fetch(url, {
+  await api(token, `/repos/${owner}/${repoName}/collaborators/${encodeURIComponent(username)}`, {
     method: 'DELETE',
-    headers: getHeaders(token)
+    error: `Failed to remove @${username} from ${owner}/${repoName}`
   });
-
-  if (!response.ok && response.status !== 204) {
-    const resData = await response.json().catch(() => ({}));
-    throw new Error(resData.message || `Failed to remove @${username} from ${owner}/${repoName}`);
-  }
   return true;
 }
 
+/** Current role of a user on a repo ('pull'|'triage'|'push'|'maintain'|'admin'), or null. */
+export async function getCollaboratorPermission(token, owner, repoName, username) {
+  const { status, data } = await api(token, `/repos/${owner}/${repoName}/collaborators/${encodeURIComponent(username)}/permission`, {
+    allow: [404]
+  });
+  if (status === 404) return null;
+  const role = data.role_name;
+  if (['triage', 'maintain', 'admin'].includes(role)) return role;
+  const map = { admin: 'admin', write: 'push', read: 'pull' };
+  return map[data.permission] || null;
+}
+
 /**
- * 7. SECURITY & VULNERABILITY ALERTS (DEPENDABOT)
+ * 7. SECURITY (Dependabot, secret scanning)
  */
 export async function toggleVulnerabilityAlerts(token, owner, repoName, enable = true) {
-  const url = `${GITHUB_API_BASE}/repos/${owner}/${repoName}/vulnerability-alerts`;
-  const response = await fetch(url, {
+  await api(token, `/repos/${owner}/${repoName}/vulnerability-alerts`, {
     method: enable ? 'PUT' : 'DELETE',
-    headers: getHeaders(token)
+    error: `Failed to ${enable ? 'enable' : 'disable'} vulnerability alerts on ${owner}/${repoName}`
   });
-
-  if (!response.ok && response.status !== 204) {
-    const resData = await response.json().catch(() => ({}));
-    throw new Error(resData.message || `Failed to ${enable ? 'enable' : 'disable'} security alerts on ${owner}/${repoName}`);
-  }
   return true;
+}
+
+export async function getVulnerabilityAlerts(token, owner, repoName) {
+  const { status } = await api(token, `/repos/${owner}/${repoName}/vulnerability-alerts`, { allow: [404] });
+  return status === 204;
+}
+
+export async function setAutomatedSecurityFixes(token, owner, repoName, enable = true) {
+  await api(token, `/repos/${owner}/${repoName}/automated-security-fixes`, {
+    method: enable ? 'PUT' : 'DELETE',
+    error: `Failed to ${enable ? 'enable' : 'disable'} Dependabot security updates on ${owner}/${repoName}`
+  });
+  return true;
+}
+
+export async function getAutomatedSecurityFixes(token, owner, repoName) {
+  const { status, data } = await api(token, `/repos/${owner}/${repoName}/automated-security-fixes`, { allow: [404] });
+  return status === 200 && !!data.enabled;
+}
+
+/** Enable/disable secret scanning and/or push protection (pass undefined to leave unchanged). */
+export async function updateSecurityAnalysis(token, owner, repoName, { secretScanning, pushProtection }) {
+  const status = (on) => ({ status: on ? 'enabled' : 'disabled' });
+  const security = {};
+  if (secretScanning !== undefined) security.secret_scanning = status(secretScanning);
+  if (pushProtection !== undefined) security.secret_scanning_push_protection = status(pushProtection);
+  return patchRepo(token, owner, repoName, { security_and_analysis: security }, `Failed to update secret scanning on ${owner}/${repoName}`);
+}
+
+/**
+ * 8. PULL REQUEST DESCRIPTIONS (open, closed and merged)
+ */
+export async function fetchPullRequests(token, owner, repoName, state = 'all') {
+  const perPage = 100;
+  const all = [];
+  for (let page = 1; ; page++) {
+    const { data: prs } = await api(
+      token,
+      `/repos/${owner}/${repoName}/pulls?state=${state}&per_page=${perPage}&page=${page}&sort=updated&direction=desc`,
+      { error: `Failed to list pull requests for ${owner}/${repoName}` }
+    );
+    if (!Array.isArray(prs) || prs.length === 0) break;
+    for (const pr of prs) {
+      all.push({
+        id: pr.id,
+        number: pr.number,
+        title: pr.title,
+        body: pr.body || '',
+        state: pr.merged_at ? 'merged' : pr.state, // open | closed | merged
+        htmlUrl: pr.html_url,
+        author: pr.user ? pr.user.login : 'unknown',
+        updatedAt: pr.updated_at,
+        owner,
+        repo: repoName,
+        repoFullName: `${owner}/${repoName}`
+      });
+    }
+    if (prs.length < perPage) break;
+  }
+  return all;
+}
+
+export async function updatePullRequestBody(token, owner, repoName, number, body) {
+  const { data } = await api(token, `/repos/${owner}/${repoName}/pulls/${number}`, {
+    method: 'PATCH',
+    body: { body },
+    error: `Failed to update ${owner}/${repoName}#${number}`
+  });
+  return data;
 }
